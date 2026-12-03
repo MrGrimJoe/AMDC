@@ -16,12 +16,21 @@ resume. AMDT fixes exactly that. It does not change the compression algorithm (s
   A flipped bit in a header, payload, sequence number or codec id is detected before that block is delivered.
   Everything delivered before an error is verified correct (tested by flipping every bit of a stream and by truncating
   at every length).
+* **Sticky failure.** Once `Decoder::feed()` has thrown (for a bad stream or because the caller's callback threw), the decoder is
+  permanently failed: later `feed()` calls throw and deliver nothing, so an ignored exception cannot be followed by more output or
+  by `finished()` becoming true. (Found by `tests/test_hostile.cpp`; the C API was already sticky.)
 * **Resume.** Frames carry a 32-bit sequence number. A receiver that has delivered `n` blocks asks the sender to restart
   at block `n` (`Decoder::next_seq()`, `EncoderParams::start_seq`). Frames the receiver already has (overlap,
   retransmission) are skipped, not delivered twice. A gap (missing block) is an error that names the resume point.
+  The exact resume recipe (including the short-final-block case) is in `docs/INTEGRATION.md` section 9 and is tested at every
+  byte offset of several streams by `tests/test_resume.cpp`. The `amdct` command line reports the resume point but does not resume.
 * **Bounded resources.** Block size is declared in the header and capped by `DecoderLimits::max_block_log2`; a frame
   announcing a payload larger than any valid block is rejected from its 14-byte header alone; LZ frames claiming more than
-  255x expansion are rejected before decoding; total output is capped by `max_total`.
+  255x expansion are rejected before decoding; total output is capped by `max_total`. Codec 16 frames have **no ratio guard**
+  (legitimate zero-heavy blocks exceed any fixed ratio): their cost is bounded by the block size and by `max_total`, so the receiver
+  must set `max_total` (the default is 1 TiB, a ceiling). Measured with a valid, correctly signed 200 KB stream claiming 1 GiB
+  (5,348:1): the decoder produces it at about 4.9 GB/s with no memory growth, or stops within milliseconds at a 16 MiB limit
+  (`tests/test_hostile.cpp`).
 * **Per-block codec choice.** Each block is stored as RAW, LZ4-format, FILL or (optional backend, codec 16) zstd with a
   per-block transform chain, whichever applies. Blocks that do not
   shrink by at least 3% are stored. A cheap three-window probe (3 x 2 KiB) skips the full compression attempt on
@@ -111,6 +120,8 @@ is false (peer sent nothing valid, no common version, no raw codec) the sender *
 conventionally compressed transfer. Unknown codec bits are never agreed. How the Hello travels (HTTP header, TLS ALPN or
 extension, first message of a custom protocol) is left to the integrator; `amdct send/serve` uses the simplest possible
 TCP exchange to demonstrate the fallback, and is a reference, not a standard.
+The sender needs the receiver's Hello before it can send the first data byte, so negotiation costs half a round trip (about +0.1 s at
+200 ms RTT, measured in `bench/results_transfer/network_conditions.txt`); in-band negotiation such as HTTP headers adds no round trip.
 
 ## What was measured
 

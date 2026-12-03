@@ -36,12 +36,24 @@ tools/ablate.sh DIR                       # size impact of removing each model i
 * `amdcs` (optional, experimental): a solid multi-file archive mode for AMDC-F that lets the LZ4-format blocks match across files (`build/amdcs pack|unpack|list|bench`).
   It helps on sets of similar files and does nothing for unrelated or random data, and it does not beat `tar+zstd` on ratio. Details, honest numbers and limitations: `docs/AMDC-S_Solid_Mode.md`.
 
-## AMDT: streaming transfer (new, branch `transfer-stream`)
+## AMDT: streaming transfer
 
 `src/stream.*` + `build/amdct`: a framed, resumable, per-block-checksummed stream format over the AMDC-F block codec, with
 capability negotiation and a mandatory fallback to plain transfer. It compresses as data arrives and decodes as frames arrive;
 memory does not grow with file size. Spec, measurements and honest limits: `docs/AMDC-T_Transfer_Format.md`.
 Audit of the repo as a transfer technology (with reproduced numbers against lz4/zstd/zlib/brotli): `docs/AUDIT_Phase1.md`.
+
+Documentation for people using AMDT:
+
+| Document | What it is |
+|---|---|
+| [`docs/INTEGRATION.md`](docs/INTEGRATION.md) | **start here**: how to integrate AMDT (C++, C, Java/Android, HTTP), mandatory safety settings, resume recipe, testing checklist |
+| [`docs/AMDC-T_Transfer_Format.md`](docs/AMDC-T_Transfer_Format.md) | the format specification and its measured behaviour |
+| [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) | compatibility rules, the verified cross-version matrix, release procedure |
+| [`docs/AMDT-over-HTTP.md`](docs/AMDT-over-HTTP.md) | `Accept-Encoding` negotiation |
+| [`android/README.md`](android/README.md) | Android / JVM package |
+| [`docs/RELEASE_AUDIT.md`](docs/RELEASE_AUDIT.md) | release-readiness audit: what was verified, how, and what was not |
+| [`CHANGELOG.md`](CHANGELOG.md) | what changed, and how to apply this change set to your repository |
 
 ```
 make test-stream          # 225k-check unit test + end-to-end script (files, TCP, fallback, damaged stream)
@@ -50,7 +62,7 @@ build/amdct enc|dec IN OUT     build/amdct serve PORT OUT     build/amdct send H
 python3 bench/bench_transfer.py FILE...   # measured codec times + modelled link (the link is a model, see the script header)
 ```
 
-### Optional zstd backend with per-block transforms (branch `zstd-backend`)
+### Optional zstd backend with per-block transforms
 
 Codec id 16 (`src/zbackend.*`, `src/zxf.*`, vendored `third_party/zstd`, BSD): each block is optionally passed through a short
 chain of reversible transforms (delta, xor, byte-plane shuffle, x86 call filter, word delta) picked per block by a cheap
