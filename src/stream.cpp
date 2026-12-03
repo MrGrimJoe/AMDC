@@ -313,6 +313,8 @@ struct Decoder::Impl {
     Bytes buf;                         // partial unit carried between feed() calls
     Bytes scratch;                     // decoded block
     bool have_header = false, done = false, resumed = false, short_seen = false;
+    bool failed = false;               // sticky: once feed() has thrown, the decoder refuses all further input
+    std::string why;
     uint8_t block_log2 = 0;
     size_t bs = 0;
     uint64_t stream_id = 0, declared_total = kUnknownLength, bytes_out = 0, dups = 0;
@@ -419,6 +421,10 @@ void Decoder::resume(uint64_t id, uint32_t next_seq, uint64_t bytes_out) {
 
 void Decoder::feed(const uint8_t* p, size_t n, const Output& out) {
     Impl& s = *impl_;
+    // A decoder that has thrown is permanently failed. Without this, a caller that ignored the exception and kept feeding could
+    // see the decoder deliver more blocks (still individually verified) and even report finished(), hiding the earlier failure.
+    if (s.failed) throw StreamError(("decoder already failed (" + s.why + "); discard it").c_str());
+    try {
     while (n) {
         if (!s.buf.empty()) {
             // Complete the carried unit byte by byte (header first, then the size the header promises).
@@ -443,6 +449,8 @@ void Decoder::feed(const uint8_t* p, size_t n, const Output& out) {
         s.process(p, need, out);
         p += need; n -= need;
     }
+    } catch (const StreamError& e) { s.failed = true; s.why = e.what(); throw;
+    } catch (...) { s.failed = true; s.why = "exception from the output callback"; throw; }
 }
 bool Decoder::finished() const { return impl_->done; }
 uint32_t Decoder::next_seq() const { return impl_->next_seq; }

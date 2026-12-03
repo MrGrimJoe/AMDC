@@ -30,9 +30,9 @@ namespace {
 #if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define AMDC_FAST_BIG_ENDIAN 1
 #endif
-inline uint16_t bswap16(uint16_t v) { return uint16_t((v >> 8) | (v << 8)); }
-inline uint32_t bswap32(uint32_t v) { return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24); }
-inline uint64_t bswap64(uint64_t v) { return (uint64_t(bswap32(uint32_t(v))) << 32) | bswap32(uint32_t(v >> 32)); }
+[[maybe_unused]] inline uint16_t bswap16(uint16_t v) { return uint16_t((v >> 8) | (v << 8)); }
+[[maybe_unused]] inline uint32_t bswap32(uint32_t v) { return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24); }
+[[maybe_unused]] inline uint64_t bswap64(uint64_t v) { return (uint64_t(bswap32(uint32_t(v))) << 32) | bswap32(uint32_t(v >> 32)); }
 inline uint32_t rd32(const uint8_t* p) {
     uint32_t v; std::memcpy(&v, p, 4);
 #ifdef AMDC_FAST_BIG_ENDIAN
