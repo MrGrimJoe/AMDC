@@ -1,6 +1,6 @@
 # AMDC-1: Adaptive Multi-Model Data Compression
 
-Three lossless codecs in one repo.
+Three lossless codecs in one repo, plus a streaming transfer layer (AMDT) on top of the fast one.
 
 * **`amdc1`: maximum ratio** (context mixing, format v4). Spec: `docs/AMDC-1_Specification_v1.4.md`.
 * **`amdcb`: middle tier, experimental** (BWT + context-mixed ranks), about 5 MB/s compress and 10 MB/s decompress per core, ratio between bzip2 and xz. See `docs/AMDC-B_BWT_Tier.md`.
@@ -35,6 +35,23 @@ tools/ablate.sh DIR                       # size impact of removing each model i
 
 * `amdcs` (optional, experimental): a solid multi-file archive mode for AMDC-F that lets the LZ4-format blocks match across files (`build/amdcs pack|unpack|list|bench`).
   It helps on sets of similar files and does nothing for unrelated or random data, and it does not beat `tar+zstd` on ratio. Details, honest numbers and limitations: `docs/AMDC-S_Solid_Mode.md`.
+
+## AMDT: streaming transfer (new, branch `transfer-stream`)
+
+`src/stream.*` + `build/amdct`: a framed, resumable, per-block-checksummed stream format over the AMDC-F block codec, with
+capability negotiation and a mandatory fallback to plain transfer. It compresses as data arrives and decodes as frames arrive;
+memory does not grow with file size. Spec, measurements and honest limits: `docs/AMDC-T_Transfer_Format.md`.
+Audit of the repo as a transfer technology (with reproduced numbers against lz4/zstd/zlib/brotli): `docs/AUDIT_Phase1.md`.
+
+```
+make test-stream          # 225k-check unit test + end-to-end script (files, TCP, fallback, damaged stream)
+make sanitize-stream      # ASan + UBSan      make tsan-stream   # ThreadSanitizer (threaded encoder)
+build/amdct enc|dec IN OUT     build/amdct serve PORT OUT     build/amdct send HOST PORT IN
+python3 bench/bench_transfer.py FILE...   # measured codec times + modelled link (the link is a model, see the script header)
+```
+
+Honest status: on the modelled links up to 1 Gbit/s zstd finishes compressible transfers sooner than AMDC-F's LZ4-class ratio;
+AMDT's value today is the transport, not the compressor. Tested on Linux x86-64 only.
 
 ## Results (complete Silesia corpus, 211.9 MB, one core, every round trip verified)
 

@@ -11,6 +11,10 @@ add_library(amdcf STATIC src/fast.cpp src/amdcf_c.cpp)                       # f
 target_include_directories(amdcf PUBLIC src)
 target_link_libraries(amdcf PUBLIC Threads::Threads)
 
+add_library(amdcstream STATIC src/stream.cpp)                 # AMDT streaming transfer format on top of amdcf
+target_include_directories(amdcstream PUBLIC src)
+target_link_libraries(amdcstream PUBLIC amdcf)
+
 add_library(amdcs STATIC src/solid.cpp)                       # optional solid multi-file mode on top of amdcf
 target_include_directories(amdcs PUBLIC src)
 target_link_libraries(amdcs PUBLIC amdcf)
@@ -38,6 +42,9 @@ target_link_libraries(amdcb_lib PUBLIC Threads::Threads)
 add_executable(amdcread src/amdcread.cpp)                      # reader for AMDC / AMDF / AMDB / AMDS files
 target_link_libraries(amdcread amdcs amdc1lib amdcb_lib)
 
+add_executable(amdct src/amdct_main.cpp)                       # reference sender/receiver for AMDT (TCP part is POSIX only)
+target_link_libraries(amdct amdcstream)
+
 enable_testing()
 add_executable(test_capi tests/test_capi.c)                    # the C header compiled as C
 target_link_libraries(test_capi amdcf)
@@ -51,3 +58,6 @@ add_executable(test_amdc1 tests/test_amdc1.cpp)
 target_link_libraries(test_amdc1 amdc1lib)
 add_test(NAME fast COMMAND test_fast)
 add_test(NAME cm COMMAND test_amdc1)
+add_executable(test_stream tests/test_stream.cpp)
+target_link_libraries(test_stream amdcstream)
+add_test(NAME stream COMMAND test_stream)

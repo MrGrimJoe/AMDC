@@ -5,7 +5,7 @@ FAST_SRC := src/fast.cpp
 CAPI_SRC := src/fast.cpp src/amdcf_c.cpp
 BWT_SRC  := src/bwt.cpp src/bwtcodec.cpp
 
-all: build/amdc1 build/amdcf build/amdcb build/test_amdc1 build/test_fast build/test_bwt build/amdcs build/test_solid build/test_capi
+all: build/amdc1 build/amdcf build/amdcb build/test_amdc1 build/test_fast build/test_bwt build/amdcs build/test_solid build/test_capi build/amdct build/test_stream
 
 build:
 	mkdir -p build
@@ -59,6 +59,27 @@ build/bench_matchcopy: $(FAST_SRC) bench/matchcopy_bench.cpp src/fast.hpp | buil
 bench-fast: build/bench_matchcopy
 	./build/bench_matchcopy 4096
 
+
+# AMDT streaming transfer format (src/stream.*) + reference tool and tests
+STREAM_SRC := src/fast.cpp src/stream.cpp
+build/amdct: $(STREAM_SRC) src/amdct_main.cpp src/stream.hpp src/fast.hpp | build
+	$(CXX) $(CXXFLAGS) $(STREAM_SRC) src/amdct_main.cpp -o $@
+
+build/test_stream: $(STREAM_SRC) tests/test_stream.cpp src/stream.hpp src/fast.hpp | build
+	$(CXX) $(CXXFLAGS) $(STREAM_SRC) tests/test_stream.cpp -o $@
+
+test-stream: build/test_stream build/amdct
+	./build/test_stream
+	sh tests/test_amdct.sh build
+
+sanitize-stream: | build
+	$(CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread $(STREAM_SRC) tests/test_stream.cpp -o build/test_stream_san
+	./build/test_stream_san
+
+tsan-stream: | build
+	$(CXX) -std=c++17 -O1 -g -fsanitize=thread -pthread $(STREAM_SRC) tests/test_stream.cpp -o build/test_stream_tsan
+	./build/test_stream_tsan --quick
+
 # AMDC-F C++ <-> pure-Python reference interoperability
 crosscheck-fast: build/amdcf
 	python3 tests/crosscheck_fast.py
@@ -69,6 +90,8 @@ test: all
 	./build/test_capi
 	./build/test_solid
 	./build/test_bwt
+	./build/test_stream
+	sh tests/test_amdct.sh build
 	sh tests/crosscheck.sh
 	python3 tests/crosscheck_fast.py
 
@@ -114,4 +137,4 @@ windows: | build
 clean:
 	rm -rf build
 
-.PHONY: all test crosscheck-fast sanitize tsan bench-fast windows clean
+.PHONY: all test test-stream sanitize-stream tsan-stream crosscheck-fast sanitize tsan bench-fast windows clean

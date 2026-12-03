@@ -10,12 +10,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build fast-mode tools and tests
-        run: make build/amdcf build/test_fast build/test_capi build/test_solid build/bench_pool
+        run: make build/amdcf build/test_fast build/test_capi build/test_solid build/bench_pool build/amdct build/test_stream
       - name: Unit tests
         run: |
           ./build/test_fast
           ./build/test_capi
           ./build/test_solid
+          ./build/test_stream
+      - name: AMDT end-to-end (files, TCP transfer, plain fallback, damaged stream)
+        run: sh tests/test_amdct.sh build
+      - name: AMDT under ASan/UBSan and ThreadSanitizer
+        run: |
+          make sanitize-stream
+          make tsan-stream
       - name: amdcread end-to-end (all four formats, damaged input)
         run: make test-reader
       - name: Interop with the pure-Python reference decoder
@@ -34,7 +41,7 @@ jobs:
       - name: Configure and build everything (MSVC)
         run: cmake -B build && cmake --build build --config Release
       - name: Unit tests (fast codec, solid archives, C interface)
-        run: ctest --test-dir build -C Release -R "fast|solid|capi" --output-on-failure
+        run: ctest --test-dir build -C Release -R "fast|solid|capi|stream" --output-on-failure
       - name: amdcread smoke test on Windows (all formats, any file name)
         shell: pwsh
         run: |
