@@ -1,0 +1,62 @@
+{
+ "empty": {
+  "files": {
+   "empty.l1.amdcf": "amdcf",
+   "empty.l1.amdt": "amdt",
+   "empty.l2.amdcf": "amdcf",
+   "empty.l2.amdt": "amdt"
+  },
+  "plain_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "size": 0
+ },
+ "mixed": {
+  "files": {
+   "mixed.l1.amdcf": "amdcf",
+   "mixed.l1.amdt": "amdt",
+   "mixed.l2.amdcf": "amdcf",
+   "mixed.l2.amdt": "amdt"
+  },
+  "plain_sha256": "07ff4905b63baed171dda5a1ace599d8e74dfcd16a7d3310a3483fb68390c987",
+  "size": 70000
+ },
+ "random": {
+  "files": {
+   "random.l1.amdcf": "amdcf",
+   "random.l1.amdt": "amdt",
+   "random.l2.amdcf": "amdcf",
+   "random.l2.amdt": "amdt"
+  },
+  "plain_sha256": "8ef3960a5a1053d3e0b8c2f3b1f5b69e8c0e8ebdaadd205053ba00d67ec5fe4a",
+  "size": 20000
+ },
+ "records": {
+  "files": {
+   "records.l1.amdcf": "amdcf",
+   "records.l1.amdt": "amdt",
+   "records.l2.amdcf": "amdcf",
+   "records.l2.amdt": "amdt"
+  },
+  "plain_sha256": "443b57bcb17690144eab294ce19acb4ac45964c80d4c934bffbec162dea598b1",
+  "size": 108000
+ },
+ "text": {
+  "files": {
+   "text.l1.amdcf": "amdcf",
+   "text.l1.amdt": "amdt",
+   "text.l2.amdcf": "amdcf",
+   "text.l2.amdt": "amdt"
+  },
+  "plain_sha256": "13431893cd34b8b59465be50ee63626e752c6bcb3ed7219f72f692236138a3b5",
+  "size": 100000
+ },
+ "zeros": {
+  "files": {
+   "zeros.l1.amdcf": "amdcf",
+   "zeros.l1.amdt": "amdt",
+   "zeros.l2.amdcf": "amdcf",
+   "zeros.l2.amdt": "amdt"
+  },
+  "plain_sha256": "886715e4051e827f4fe215df3053af3f85ad0d352db2c829c7487af6d78efe30",
+  "size": 300000
+ }
+}
