@@ -50,8 +50,30 @@ build/amdct enc|dec IN OUT     build/amdct serve PORT OUT     build/amdct send H
 python3 bench/bench_transfer.py FILE...   # measured codec times + modelled link (the link is a model, see the script header)
 ```
 
-Honest status: on the modelled links up to 1 Gbit/s zstd finishes compressible transfers sooner than AMDC-F's LZ4-class ratio;
-AMDT's value today is the transport, not the compressor. Tested on Linux x86-64 only.
+### Optional zstd backend with per-block transforms (branch `zstd-backend`)
+
+Codec id 16 (`src/zbackend.*`, `src/zxf.*`, vendored `third_party/zstd`, BSD): each block is optionally passed through a short
+chain of reversible transforms (delta, xor, byte-plane shuffle, x86 call filter, word delta) picked per block by a cheap
+two-stage search, then compressed with zstd. It is negotiated through the existing Hello (bit 16) and never sent to a peer
+that cannot decode it; `make ZSTD=0` builds without any third-party code and AMDT behaves exactly as before.
+`amdct enc -z 3 IN OUT` uses it; `--link MBPS` makes the encoder link-adaptive (RAW, or the strongest level that keeps up with
+the link); `amdct send/serve` negotiate it automatically.
+
+```
+make test-zstd             # 156k-check unit test + end-to-end script (files, TCP in every capability combination)
+make sanitize-zstd         # ASan + UBSan      make tsan-zstd   # ThreadSanitizer
+python3 bench/bench_transfer.py --zstd FILE...   # adds amdt-z1 / amdt-z3 / amdt-z3nx rows and a "best" row per link speed
+```
+
+Measured on the model (1 vCPU): on structured binary data the transform chain is the whole story (fixed-size records: 6.8% of
+the original vs 33.2% for plain zstd-3; sensor int16: 26.6% vs 65.1%; shared libraries 31.9% vs 35.4%); on text and JSON the
+backend matches plain zstd; on random data it costs framing overhead only. On fast links (>= 1 Gbit/s) the transform search
+is slower than plain zstd-1 or no compression, which is why the link-adaptive mode exists. Results:
+`bench/results_transfer/end_to_end_zstd.txt`.
+
+Honest status: AMDC-F's LZ4-class codec is still not competitive on ratio; with the zstd backend AMDT is. Tested natively on
+Linux x86-64; the same sources build and pass on ARM64 (emulated) and compile for Windows x64 (MinGW, not run). AMDC-F itself
+(and therefore the AMDT frame check) is little-endian-host only.
 
 ## Results (complete Silesia corpus, 211.9 MB, one core, every round trip verified)
 

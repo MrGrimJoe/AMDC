@@ -23,6 +23,11 @@ jobs:
         run: |
           make sanitize-stream
           make tsan-stream
+      - name: AMDT zstd backend (unit + end-to-end + ASan/UBSan + ThreadSanitizer)
+        run: |
+          make test-zstd
+          make sanitize-zstd
+          make tsan-zstd
       - name: amdcread end-to-end (all four formats, damaged input)
         run: make test-reader
       - name: Interop with the pure-Python reference decoder
@@ -41,7 +46,7 @@ jobs:
       - name: Configure and build everything (MSVC)
         run: cmake -B build && cmake --build build --config Release
       - name: Unit tests (fast codec, solid archives, C interface)
-        run: ctest --test-dir build -C Release -R "fast|solid|capi|stream" --output-on-failure
+        run: ctest --test-dir build -C Release -R "fast|solid|capi|stream|zstd_backend" --output-on-failure
       - name: amdcread smoke test on Windows (all formats, any file name)
         shell: pwsh
         run: |

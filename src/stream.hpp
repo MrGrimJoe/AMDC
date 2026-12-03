@@ -27,12 +27,15 @@ enum Codec : uint8_t {
     CODEC_LZ4 = 1,    // payload is one LZ4-format block (AMDC-F level 1/2), decodes to raw_len bytes
     CODEC_FILL = 2,   // payload is one byte, repeated raw_len times
     // 3..15 reserved for future built-in codecs (e.g. AMDC-F page levels, entropy-coded blocks)
-    // 16..63 reserved for optional external backends (e.g. zstd), only ever sent after capability negotiation
+    // 16..63 reserved for optional external backends, only ever sent after capability negotiation
+    CODEC_ZSTD = 16,  // optional: payload = [nxf][nxf x (id, k)][zstd frame]; transforms undone after decoding (see docs)
 };
 
 constexpr uint32_t kCapLZ4 = 1u << CODEC_LZ4;
 constexpr uint32_t kCapFill = 1u << CODEC_FILL;
 constexpr uint32_t kCapRaw = 1u << CODEC_RAW;
+constexpr uint32_t kCapZstd = 1u << CODEC_ZSTD;   // only ever advertised/agreed when built with the zstd backend
+bool zstd_backend_available();                    // true when compiled with -DAMDT_HAVE_ZSTD
 constexpr uint8_t kFormatVersion = 1;
 constexpr uint64_t kUnknownLength = ~uint64_t(0);
 
@@ -69,6 +72,12 @@ struct EncoderParams {
     uint32_t start_seq = 0;           // resume: the caller feeds input starting at byte start_seq << block_log2
     uint32_t codecs = kCapRaw | kCapLZ4 | kCapFill;   // negotiated set; only these are ever emitted
     bool probe_incompressible = true; // after a stored block, test a small sample before compressing the next one
+    // zstd backend (only used when kCapZstd is in `codecs`; otherwise ignored):
+    int zstd_level = 3;               // -5 (fastest) .. 22; with link_mbps > 0 this is the starting point
+    bool transforms = true;           // per-block transform search (delta/shuffle/x86/word-delta chains)
+    double link_mbps = 0;             // > 0: link-adaptive. Per block, pick RAW or a zstd level so that encoding keeps up
+                                      // with a link of this speed (MB/s = 1e6 bytes/s). Output then depends on timing.
+    int zstd_max_level = 19;          // ceiling for link-adaptive mode
 };
 using Sink = std::function<void(const uint8_t*, size_t)>;
 

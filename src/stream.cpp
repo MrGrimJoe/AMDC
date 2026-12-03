@@ -7,6 +7,9 @@
 #include <thread>
 
 #include "fast.hpp"
+#include "zbackend.hpp"
+#include <memory>
+#include <mutex>
 
 namespace amdc1 {
 namespace stream {
@@ -19,6 +22,14 @@ constexpr size_t kFrameHeader = 14;
 constexpr size_t kFrameCheck = 8;
 constexpr uint8_t kFrameData = 0, kFrameEnd = 1;
 constexpr uint8_t kMinLog2 = 12, kMaxLog2 = 24;
+// Codec ids this build can decode: the built-in ids 0..15 plus zstd only when the backend is compiled in.
+constexpr uint32_t kKnownCodecs = 0xFFFFu | (
+#ifdef AMDT_HAVE_ZSTD
+    kCapZstd
+#else
+    0u
+#endif
+);
 
 void put32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; ++i) p[i] = uint8_t(v >> (8 * i)); }
 void put64(uint8_t* p, uint64_t v) { for (int i = 0; i < 8; ++i) p[i] = uint8_t(v >> (8 * i)); }
@@ -42,6 +53,54 @@ bool all_same(const uint8_t* p, size_t n) {
 
 using Bytes = std::vector<uint8_t>;
 
+// Link-adaptive level control. Rung 0 sends blocks uncompressed (the link is faster than any codec could help), higher
+// rungs are zstd levels. After every block the measured encode speed (x threads) is compared with the link speed: if
+// encoding is comfortably faster than the link we can afford a stronger level, if it is slower we step down (to RAW at
+// the bottom). While at rung 0 no encoding happens, so a small sample is timed instead to decide when to step up.
+class LinkPolicy {
+public:
+    struct Rung { int level; bool xf; };   // level INT32_MIN = send RAW
+    LinkPolicy(double link_mbps, unsigned threads, int start_level, int max_level, bool allow_xf) : link_(link_mbps * 1e6), threads_(std::max(1u, threads)) {
+        // Cheapest first: RAW, then fast levels without the transform search, then the search (a big ratio win on structured
+        // data but several times slower than plain zstd on such blocks), then stronger levels.
+        static const int ladder[] = {-5, -3, -1, 1, 3, 5, 7, 9, 12, 15, 19};
+        lad_.push_back({INT32_MIN, false});
+        for (int l : ladder) {
+            if (l > max_level) continue;
+            if (l <= 1 || !allow_xf) lad_.push_back({l, false});
+            if (l == 1 && allow_xf) lad_.push_back({1, true});
+            if (l > 1 && allow_xf) lad_.push_back({l, true});
+        }
+        idx_ = 1;
+        for (size_t i = 1; i < lad_.size(); ++i)
+            if (lad_[i].level <= start_level && (lad_[i].xf || !allow_xf || start_level < 1)) idx_ = int(i);
+    }
+    Rung pick() { std::lock_guard<std::mutex> lk(m_); return lad_[size_t(idx_)]; }
+    void observe(size_t n, double secs) {
+        if (secs <= 0) return;
+        const double sp = double(n) / secs * threads_;
+        std::lock_guard<std::mutex> lk(m_);
+        ema_ = ema_ == 0 ? sp : 0.8 * ema_ + 0.2 * sp;
+        if (ema_ > 1.6 * link_ && idx_ + 1 < int(lad_.size())) ++idx_;
+        else if (ema_ < 1.1 * link_ && idx_ > 0) --idx_;
+    }
+    // At rung 0, time the fastest level on a sample; this is the only evidence that encoding could pay off again.
+    void probe(const uint8_t* raw, size_t len) {
+        const size_t n = std::min<size_t>(len, 65536);
+        const double sp = zb::probe_speed(raw, n, -5);
+        if (sp <= 0) return;
+        std::lock_guard<std::mutex> lk(m_);
+        ema_ = ema_ == 0 ? sp * threads_ : 0.8 * ema_ + 0.2 * sp * threads_;
+        if (ema_ > 1.6 * link_ && idx_ == 0 && lad_.size() > 1) idx_ = 1;
+    }
+private:
+    std::mutex m_;
+    std::vector<Rung> lad_;
+    int idx_ = 1;
+    double ema_ = 0, link_;
+    unsigned threads_;
+};
+
 void write_frame(Bytes& f, uint8_t type, uint8_t codec, uint32_t seq, uint32_t raw_len, const uint8_t* payload,
                  uint32_t plen, const uint8_t* check_data, size_t check_len) {
     const size_t base = f.size();
@@ -54,10 +113,31 @@ void write_frame(Bytes& f, uint8_t type, uint8_t codec, uint32_t seq, uint32_t r
 }
 
 // Pure function of its arguments (thread-safe): turns one raw block into one complete DATA frame.
-Bytes make_data_frame(const uint8_t* raw, size_t len, uint32_t seq, const EncoderParams& p) {
+Bytes make_data_frame(const uint8_t* raw, size_t len, uint32_t seq, const EncoderParams& p, LinkPolicy* link = nullptr) {
     Bytes f;
     if ((p.codecs & kCapFill) && all_same(raw, len)) {
         write_frame(f, kFrameData, CODEC_FILL, seq, uint32_t(len), raw, 1, raw, len);
+        return f;
+    }
+    if ((p.codecs & kCapZstd) && zb::available()) {
+        int level = p.zstd_level;
+        bool send_raw = false, xf = p.transforms;
+        if (link) {
+            const LinkPolicy::Rung r = link->pick();
+            level = r.level; xf = xf && r.xf;
+            if (level == INT32_MIN) { send_raw = true; link->probe(raw, len); }
+        }
+        if (!send_raw) {
+            Bytes payload;
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool ok = zb::encode_block(raw, len, level, xf, payload);
+            if (link) link->observe(len, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            if (ok && payload.size() * 100 < len * 97) {   // same 3% rule as the LZ path
+                write_frame(f, kFrameData, CODEC_ZSTD, seq, uint32_t(len), payload.data(), uint32_t(payload.size()), raw, len);
+                return f;
+            }
+        }
+        write_frame(f, kFrameData, CODEC_RAW, seq, uint32_t(len), raw, uint32_t(len), raw, len);
         return f;
     }
     bool try_lz = (p.codecs & kCapLZ4) != 0;
@@ -86,6 +166,8 @@ Bytes make_data_frame(const uint8_t* raw, size_t len, uint32_t seq, const Encode
 
 }  // namespace
 
+bool zstd_backend_available() { return zb::available(); }
+
 // ---- negotiation ----------------------------------------------------------------------------------------------
 void hello_encode(const Hello& h, uint8_t out[kHelloSize]) {
     std::memcpy(out, kHelloMagic, 4);
@@ -105,7 +187,7 @@ Agreed negotiate(const Hello& s, const Hello& r, uint8_t wanted) {
     Agreed a;
     const uint8_t v = std::min(s.max_version, r.max_version);
     if (v < s.min_version || v < r.min_version || v < 1) return a;
-    uint32_t codecs = s.codecs & r.codecs & 0xFFFFu;   // only built-in ids (0..15) are known to this implementation
+    uint32_t codecs = s.codecs & r.codecs & kKnownCodecs;   // never agree to a codec this build cannot decode
     if (!(codecs & kCapRaw)) return a;
     uint8_t b = std::min<uint8_t>({wanted, s.max_block_log2, r.max_block_log2});
     if (b < kMinLog2) return a;
@@ -123,6 +205,7 @@ struct Encoder::Impl {
     uint32_t seq;                      // sequence number of the next block to be framed
     uint64_t in = 0, out = 0;
     bool header_done = false, finished = false;
+    std::unique_ptr<LinkPolicy> link;   // only when p.link_mbps > 0 and zstd is in use
 
     void emit(const uint8_t* d, size_t n) { out += n; sink(d, n); }
     void header() {
@@ -140,7 +223,7 @@ struct Encoder::Impl {
         header();
         const size_t n = pending.size();
         std::vector<Bytes> frames(n);
-        auto job = [&](size_t i) { frames[i] = make_data_frame(pending[i].data(), pending[i].size(), seq + uint32_t(i), p); };
+        auto job = [&](size_t i) { frames[i] = make_data_frame(pending[i].data(), pending[i].size(), seq + uint32_t(i), p, link.get()); };
         if (n == 1 || p.threads <= 1) {
             for (size_t i = 0; i < n; ++i) job(i);
         } else {
@@ -163,7 +246,11 @@ Encoder::Encoder(const EncoderParams& p, Sink sink) : impl_(new Impl) {
     if (p.block_log2 < kMinLog2 || p.block_log2 > kMaxLog2) { delete impl_; throw std::invalid_argument("block_log2 out of range"); }
     if (p.level < 1 || p.level > 2) { delete impl_; throw std::invalid_argument("level must be 1 or 2"); }
     if (!(p.codecs & kCapRaw)) { delete impl_; throw std::invalid_argument("raw codec is required"); }
+    if ((p.codecs & kCapZstd) && !zb::available()) { delete impl_; throw std::invalid_argument("zstd codec requested but not compiled in"); }
+    if ((p.codecs & kCapZstd) && (p.zstd_level < -5 || p.zstd_level > 22)) { delete impl_; throw std::invalid_argument("zstd_level must be -5..22"); }
     impl_->p = p;
+    if ((p.codecs & kCapZstd) && p.link_mbps > 0)
+        impl_->link.reset(new LinkPolicy(p.link_mbps, p.threads, p.zstd_level, p.zstd_max_level, p.transforms));
     impl_->sink = std::move(sink);
     impl_->bs = size_t(1) << p.block_log2;
     impl_->seq = p.start_seq;
@@ -282,6 +369,11 @@ struct Decoder::Impl {
             case CODEC_FILL:
                 if (plen != 1) throw StreamError("bad fill block");
                 std::memset(scratch.data(), payload[0], raw_len);
+                break;
+            case CODEC_ZSTD:
+                if (!zb::available()) throw StreamError("zstd blocks are not supported by this build");
+                if (plen < 2) throw StreamError("bad zstd block");
+                if (!zb::decode_block(payload, plen, scratch.data(), raw_len)) throw StreamError("corrupt block");
                 break;
             case CODEC_LZ4:
                 if (plen < 1 || uint64_t(raw_len) > (uint64_t(plen) + 16) * 255) throw StreamError("implausible expansion ratio");

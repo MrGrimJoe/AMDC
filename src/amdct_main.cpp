@@ -1,5 +1,7 @@
 // amdct: reference tool for the AMDT streaming transfer format.
-//   amdct enc  [-l 1|2] [-b LOG2] [-j N] IN OUT     file -> AMDT stream (IN/OUT may be '-')
+//   amdct enc  [-l 1|2] [-b LOG2] [-j N] [-z LEVEL] [--no-xf] [--link MBPS] IN OUT   file -> AMDT stream (IN/OUT may be '-')
+//        -z selects the optional zstd backend (codec 16, level -5..22) with per-block transforms; --link makes it
+//        link-adaptive (RAW or a zstd level per block, so encoding keeps up with a link of MBPS MB/s)
 //   amdct dec  IN OUT                               AMDT stream -> file, verified block by block
 //   amdct blocks [-l 1|2] [-b LOG2] IN              per-block TSV: raw_len frame_len encode_ns decode_ns (for modelling)
 //   amdct serve PORT OUT [--no-amdt]                receive one transfer over TCP (POSIX only)
@@ -36,7 +38,11 @@ static int usage() {
 static FILE* open_in(const std::string& p) { return p == "-" ? stdin : std::fopen(p.c_str(), "rb"); }
 static FILE* open_out(const std::string& p) { return p == "-" ? stdout : std::fopen(p.c_str(), "wb"); }
 
-struct Opts { int level = 1; int log2 = 18; unsigned threads = 1; bool plain = false, no_amdt = false; std::vector<std::string> pos; };
+struct Opts {
+    int level = 1; int log2 = 18; unsigned threads = 1; bool plain = false, no_amdt = false;
+    bool zstd = false, no_zstd = false, no_xf = false; int zlevel = 3; double link = 0;
+    std::vector<std::string> pos;
+};
 static Opts parse(int argc, char** argv, int from) {
     Opts o;
     for (int i = from; i < argc; ++i) {
@@ -44,6 +50,11 @@ static Opts parse(int argc, char** argv, int from) {
         if (a == "-l" && i + 1 < argc) o.level = std::atoi(argv[++i]);
         else if (a == "-b" && i + 1 < argc) o.log2 = std::atoi(argv[++i]);
         else if (a == "-j" && i + 1 < argc) o.threads = unsigned(std::atoi(argv[++i]));
+        else if (a == "-z" && i + 1 < argc) { o.zstd = true; o.zlevel = std::atoi(argv[++i]); }
+        else if (a == "--zstd") o.zstd = true;
+        else if (a == "--no-zstd") o.no_zstd = true;
+        else if (a == "--no-xf") o.no_xf = true;
+        else if (a == "--link" && i + 1 < argc) { o.link = std::atof(argv[++i]); o.zstd = true; }
         else if (a == "--plain") o.plain = true;
         else if (a == "--no-amdt") o.no_amdt = true;
         else o.pos.push_back(a);
@@ -51,11 +62,20 @@ static Opts parse(int argc, char** argv, int from) {
     return o;
 }
 
+// Apply the zstd options to encoder parameters (file mode: explicit opt-in; network mode: negotiated set is passed in).
+static void apply_zstd(EncoderParams& p, const Opts& o) {
+    p.zstd_level = o.zlevel; p.transforms = !o.no_xf; p.link_mbps = o.link;
+}
+
 static int cmd_enc(const Opts& o) {
     if (o.pos.size() != 2) return usage();
     FILE* in = open_in(o.pos[0]); FILE* out = open_out(o.pos[1]);
     if (!in || !out) { std::fputs("cannot open files\n", stderr); return 1; }
     EncoderParams p; p.level = o.level; p.block_log2 = uint8_t(o.log2); p.threads = o.threads;
+    if (o.zstd) {
+        if (!zstd_backend_available()) { std::fputs("this build has no zstd backend\n", stderr); return 1; }
+        p.codecs |= kCapZstd; apply_zstd(p, o);
+    }
     Encoder e(p, [&](const uint8_t* d, size_t n) { if (std::fwrite(d, 1, n, out) != n) throw std::runtime_error("write failed"); });
     std::vector<uint8_t> buf(1 << 20);
     for (size_t n; (n = std::fread(buf.data(), 1, buf.size(), in)) > 0;) e.push(buf.data(), n);
@@ -95,6 +115,10 @@ static int cmd_blocks(const Opts& o) {
     for (size_t n; (n = std::fread(buf.data(), 1, buf.size(), in)) > 0;) data.insert(data.end(), buf.begin(), buf.begin() + long(n));
     const size_t bs = size_t(1) << o.log2;
     EncoderParams p; p.level = o.level; p.block_log2 = uint8_t(o.log2); p.stream_id = 1;
+    if (o.zstd) {
+        if (!zstd_backend_available()) { std::fputs("this build has no zstd backend\n", stderr); return 1; }
+        p.codecs |= kCapZstd; apply_zstd(p, o); p.link_mbps = 0;   // per-block modelling uses a fixed level
+    }
     std::printf("raw_len\tframe_len\tenc_ns\tdec_ns\n");
     for (size_t off = 0; off < data.size(); off += bs) {
         size_t len = std::min(bs, data.size() - off);
@@ -142,6 +166,7 @@ static int cmd_serve(const Opts& o) {
     std::fprintf(stderr, "listening on 127.0.0.1:%s\n", o.pos[0].c_str());
     int c = accept(ls, nullptr, nullptr);
     Hello h;
+    if (zstd_backend_available() && !o.no_zstd) h.codecs |= kCapZstd;   // a receiver advertises everything it can decode
     if (o.no_amdt) { h.min_version = h.max_version = 9; }   // simulate a peer with no usable AMDT version
     uint8_t hb[kHelloSize]; hello_encode(h, hb);
     write_all(c, hb, sizeof hb);
@@ -182,18 +207,19 @@ static int cmd_send(const Opts& o) {
     Hello peer;
     uint8_t hb[kHelloSize];
     Agreed ag;
-    if (!o.plain && read_exact(s, hb, sizeof hb, 3000) && hello_decode(hb, sizeof hb, peer)) ag = negotiate(Hello(), peer, uint8_t(o.log2));
+    if (!o.plain && read_exact(s, hb, sizeof hb, 3000) && hello_decode(hb, sizeof hb, peer)) { Hello mine; if (zstd_backend_available() && !o.no_zstd) mine.codecs |= kCapZstd; ag = negotiate(mine, peer, uint8_t(o.log2)); }
     std::vector<uint8_t> buf(1 << 20);
     auto t0 = Clock::now();
     uint64_t sent = 0, raw = 0;
     if (ag.ok) {
         uint8_t m = 'T'; write_all(s, &m, 1);
         EncoderParams p; p.level = o.level; p.block_log2 = ag.block_log2; p.threads = o.threads; p.codecs = ag.codecs;
+        if (ag.codecs & kCapZstd) apply_zstd(p, o);
         Encoder e(p, [&](const uint8_t* d, size_t n) { if (!write_all(s, d, n)) throw std::runtime_error("send failed"); });
         for (size_t n; (n = std::fread(buf.data(), 1, buf.size(), in)) > 0;) e.push(buf.data(), n);
         e.finish();
         sent = e.bytes_out(); raw = e.bytes_in();
-        std::fprintf(stderr, "mode=amdt %llu -> %llu bytes on the wire, %.3f s\n", (unsigned long long)raw, (unsigned long long)sent, since(t0));
+        std::fprintf(stderr, "mode=amdt codecs=0x%x %llu -> %llu bytes on the wire, %.3f s\n", ag.codecs, (unsigned long long)raw, (unsigned long long)sent, since(t0));
     } else {
         uint8_t m = 'P'; write_all(s, &m, 1);
         for (size_t n; (n = std::fread(buf.data(), 1, buf.size(), in)) > 0;) { write_all(s, buf.data(), n); raw += n; }

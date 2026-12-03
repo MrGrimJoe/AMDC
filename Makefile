@@ -61,23 +61,55 @@ bench-fast: build/bench_matchcopy
 
 
 # AMDT streaming transfer format (src/stream.*) + reference tool and tests
-STREAM_SRC := src/fast.cpp src/stream.cpp
-build/amdct: $(STREAM_SRC) src/amdct_main.cpp src/stream.hpp src/fast.hpp | build
-	$(CXX) $(CXXFLAGS) $(STREAM_SRC) src/amdct_main.cpp -o $@
+# Optional zstd backend (codec 16). ZSTD=0 builds without it (no third-party code at all).
+ZSTD ?= 1
+ZSTD_LIB := third_party/zstd/lib
+ZSTD_CSRC := $(wildcard $(ZSTD_LIB)/common/*.c $(ZSTD_LIB)/compress/*.c $(ZSTD_LIB)/decompress/*.c)
+ifeq ($(ZSTD),1)
+ZSTD_OBJ := $(patsubst $(ZSTD_LIB)/%.c,build/zstd/%.o,$(ZSTD_CSRC))
+STREAM_DEFS := -DAMDT_HAVE_ZSTD -I$(ZSTD_LIB) -I$(ZSTD_LIB)/common
+STREAM_EXTRA := src/zxf.cpp $(ZSTD_OBJ)
+else
+ZSTD_OBJ :=
+STREAM_DEFS :=
+STREAM_EXTRA :=
+endif
+build/zstd/%.o: $(ZSTD_LIB)/%.c | build
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -DZSTD_DISABLE_ASM -DZSTD_LEGACY_SUPPORT=0 -I$(ZSTD_LIB) -c $< -o $@
 
-build/test_stream: $(STREAM_SRC) tests/test_stream.cpp src/stream.hpp src/fast.hpp | build
-	$(CXX) $(CXXFLAGS) $(STREAM_SRC) tests/test_stream.cpp -o $@
+STREAM_SRC := src/fast.cpp src/stream.cpp src/zbackend.cpp $(STREAM_EXTRA)
+build/amdct: $(STREAM_SRC) src/amdct_main.cpp src/stream.hpp src/fast.hpp src/zbackend.hpp | build
+	$(CXX) $(CXXFLAGS) $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) src/amdct_main.cpp -o $@
+
+build/test_stream: $(STREAM_SRC) tests/test_stream.cpp src/stream.hpp src/fast.hpp src/zbackend.hpp | build
+	$(CXX) $(CXXFLAGS) $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) tests/test_stream.cpp -o $@
+
+build/test_zstd: $(STREAM_SRC) tests/test_zstd.cpp src/stream.hpp src/zbackend.hpp | build
+	$(CXX) $(CXXFLAGS) $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) tests/test_zstd.cpp -o $@
+
+test-zstd: build/test_zstd build/amdct
+	./build/test_zstd
+	sh tests/test_amdct_zstd.sh build
+
+tsan-zstd: | build
+	$(CXX) -std=c++17 -O1 -g -fsanitize=thread -pthread $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) tests/test_zstd.cpp -o build/test_zstd_tsan
+	./build/test_zstd_tsan --quick
+
+sanitize-zstd: | build
+	$(CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) tests/test_zstd.cpp -o build/test_zstd_san
+	./build/test_zstd_san
 
 test-stream: build/test_stream build/amdct
 	./build/test_stream
 	sh tests/test_amdct.sh build
 
 sanitize-stream: | build
-	$(CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread $(STREAM_SRC) tests/test_stream.cpp -o build/test_stream_san
+	$(CXX) -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) tests/test_stream.cpp -o build/test_stream_san
 	./build/test_stream_san
 
 tsan-stream: | build
-	$(CXX) -std=c++17 -O1 -g -fsanitize=thread -pthread $(STREAM_SRC) tests/test_stream.cpp -o build/test_stream_tsan
+	$(CXX) -std=c++17 -O1 -g -fsanitize=thread -pthread $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) tests/test_stream.cpp -o build/test_stream_tsan
 	./build/test_stream_tsan --quick
 
 # AMDC-F C++ <-> pure-Python reference interoperability
@@ -91,6 +123,7 @@ test: all
 	./build/test_solid
 	./build/test_bwt
 	./build/test_stream
+	$(MAKE) test-zstd
 	sh tests/test_amdct.sh build
 	sh tests/crosscheck.sh
 	python3 tests/crosscheck_fast.py
@@ -137,4 +170,4 @@ windows: | build
 clean:
 	rm -rf build
 
-.PHONY: all test test-stream sanitize-stream tsan-stream crosscheck-fast sanitize tsan bench-fast windows clean
+.PHONY: all test test-zstd sanitize-zstd tsan-zstd test-stream sanitize-stream tsan-stream crosscheck-fast sanitize tsan bench-fast windows clean

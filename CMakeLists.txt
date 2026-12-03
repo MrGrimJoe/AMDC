@@ -11,9 +11,20 @@ add_library(amdcf STATIC src/fast.cpp src/amdcf_c.cpp)                       # f
 target_include_directories(amdcf PUBLIC src)
 target_link_libraries(amdcf PUBLIC Threads::Threads)
 
-add_library(amdcstream STATIC src/stream.cpp)                 # AMDT streaming transfer format on top of amdcf
+# Optional zstd backend for AMDT (codec 16, per-block transforms). OFF removes all third-party code from the build.
+option(AMDT_ZSTD "Build the optional zstd backend (vendored third_party/zstd, BSD)" ON)
+add_library(amdcstream STATIC src/stream.cpp src/zbackend.cpp)  # AMDT streaming transfer format on top of amdcf
 target_include_directories(amdcstream PUBLIC src)
 target_link_libraries(amdcstream PUBLIC amdcf)
+if(AMDT_ZSTD)
+  file(GLOB ZSTD_SRC third_party/zstd/lib/common/*.c third_party/zstd/lib/compress/*.c third_party/zstd/lib/decompress/*.c)
+  add_library(amdt_zstd STATIC ${ZSTD_SRC})
+  target_include_directories(amdt_zstd PUBLIC third_party/zstd/lib)
+  target_compile_definitions(amdt_zstd PRIVATE ZSTD_DISABLE_ASM ZSTD_LEGACY_SUPPORT=0)
+  target_sources(amdcstream PRIVATE src/zxf.cpp)
+  target_compile_definitions(amdcstream PUBLIC AMDT_HAVE_ZSTD)
+  target_link_libraries(amdcstream PUBLIC amdt_zstd)
+endif()
 
 add_library(amdcs STATIC src/solid.cpp)                       # optional solid multi-file mode on top of amdcf
 target_include_directories(amdcs PUBLIC src)
@@ -61,3 +72,6 @@ add_test(NAME cm COMMAND test_amdc1)
 add_executable(test_stream tests/test_stream.cpp)
 target_link_libraries(test_stream amdcstream)
 add_test(NAME stream COMMAND test_stream)
+add_executable(test_zstd tests/test_zstd.cpp)
+target_link_libraries(test_zstd amdcstream)
+add_test(NAME zstd_backend COMMAND test_zstd)
