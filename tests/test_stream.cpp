@@ -36,8 +36,9 @@ static std::vector<Frame> frames_of(const Bytes& s) {
     std::vector<Frame> v;
     size_t pos = 24;
     while (pos + 14 <= s.size()) {
-        uint32_t plen; std::memcpy(&plen, &s[pos + 10], 4);
-        uint32_t seq; std::memcpy(&seq, &s[pos + 2], 4);
+        auto le32 = [&](size_t o) { return uint32_t(s[o]) | uint32_t(s[o + 1]) << 8 | uint32_t(s[o + 2]) << 16 | uint32_t(s[o + 3]) << 24; };
+        const uint32_t plen = le32(pos + 10);   // explicit little-endian: the format is LE on every host
+        const uint32_t seq = le32(pos + 2);
         size_t sz = 14 + plen + 8;
         v.push_back({pos, sz, s[pos], s[pos + 1], seq});
         pos += sz;

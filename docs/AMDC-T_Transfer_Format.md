@@ -88,12 +88,20 @@ A chain that turns out not to help on the whole block is retried untransformed, 
 
 ## Link-adaptive encoding (optional, codec 16 only)
 
-`EncoderParams::link_mbps > 0` makes the encoder pick, per block, a rung from: RAW; zstd -5..1 without transform search; zstd 1
-with the search; stronger levels with the search (up to `zstd_max_level`). After every block the measured encode speed
-(times `threads`) is compared with the link: more than 1.6x the link speed steps up one rung, less than 1.1x steps down. While
-at RAW a 64 KiB sample is timed so the encoder can step up again. Output then depends on timing (not deterministic). The
-controller has been exercised only with extreme link speeds in tests and by the loopback end-to-end script; it has not been
-validated on a real impaired link.
+A sender is a two-stage pipeline (encode, then drain onto the link): the transfer takes max(encode time, wire time) and is best
+when the two are balanced. `EncoderParams::link_mbps > 0` makes the encoder pick, per block, a rung from: RAW; zstd -5..1 without
+transform search; zstd 1 with the search; stronger levels with the search (up to `zstd_max_level`). After every block it compares
+the measured encoder speed (times `threads`) with the link:
+
+* raw rate < link: encoding cannot even keep pace in uncompressed terms, so compressing cannot help. Step down (straight to RAW
+  if more than 6x too slow).
+* compressed output rate > 1.25 x link: wire-bound, the encoder can afford more effort for a smaller stream. Step up.
+* compressed output rate < 0.9 x link: encoder-bound, the link sits idle. Step down.
+
+Rates are averaged over 3+ blocks and re-measured after every change. While at RAW a 64 KiB sample is timed at the fastest level
+to decide when stepping up pays off again. Output then depends on timing (not deterministic). The first version compared the
+*raw* rate with the link, which over-compresses and idles the link (a real throttled transfer exposed it: 4.5 s instead of 1.1 s).
+Validated on real rate-limited TCP transfers: see `bench/results_transfer/real_link_throttled.txt`.
 
 ## Capability negotiation
 
@@ -149,12 +157,21 @@ ThreadSanitizer; `tests/test_amdct_zstd.sh` (files fixed and link-adaptive, TCP 
 capability, plain fallback, damaged stream). The frame check covers the header and the decoded block, not every wire bit, so
 a flip that does not change the decoded data (e.g. the unchecked stream-id byte, padding inside a zstd frame) is accepted.
 
-Platforms: x86-64 Linux native. The same sources were cross-built and run under qemu on ARM64 (encoder output byte-identical to
-x86-64 apart from the clock-derived stream id; streams decode in both directions) and on s390x (big-endian): there headers and
-zstd payloads are identical but AMDC-F's native-endian loads (`fast::hash64`, the LZ4 decoder) make frame checks differ, so
-AMDT streams are not portable to big-endian hosts. This is pre-existing and affects the LZ4 path too; all mainstream targets
-(x86, ARM64 on Windows, Linux, macOS, Android, iOS) are little-endian. Windows x64 was cross-compiled with MinGW-w64 without
-warnings but not run.
+Platforms. x86-64 Linux native. The same sources were cross-built and the full unit suites run under qemu on ARM64 and on
+s390x (**big-endian**): encoder output is byte-identical to x86-64 (apart from the clock-derived stream id) in every mode, and
+streams decode in both directions. Making that true required fixing AMDC-F, which used native-endian loads in its hash, LZ4
+decoder, bit reader and word-delta transform; they are now explicit little-endian, compile to the same plain loads on
+little-endian hosts, and the Python reference cross-check still passes (the format did not change). Windows x64 was
+cross-compiled with MinGW-w64 without warnings but could not be run here (Wine crashes in the sandbox); `amdct serve/send` are POSIX-only.
+The amdc1 / amdcb / solid codecs were not audited for endianness.
+
+## Integration
+
+* **C API** (`src/amdt_c.h`, pure C11): opaque encoder/decoder handles, pull model, one-shot helpers. Tested by `tests/test_amdt_capi.c`.
+* **Java / Android** (`android/`): JNI glue + `com.amdt` (`AmdtOutputStream`, `AmdtInputStream`, `AmdtEncoder`, `AmdtDecoder`,
+  one-shot helpers). JNI layer tested on a real JVM (`android/test/AmdtJniTest.java`); NDK builds for four ABIs are checked in CI.
+* **HTTP** (`docs/AMDT-over-HTTP.md`, `tools/amdt_http.py`): `Accept-Encoding: amdt-z, amdt` / `Content-Encoding`, identity fallback
+  for everything else. Tested by `tests/test_http.py`.
 
 ## What this does not do (yet)
 
@@ -164,8 +181,9 @@ warnings but not run.
   transport; a stronger backend is the highest-value next step (codec ids 3..63 are reserved for it).
 * **Multi-core encode on the wire path** exists (`EncoderParams::threads`, batches of N blocks, tested for identical
   output and TSan-clean) but is not yet benchmarked end to end; the model above uses one thread.
-* **Link-adaptive level choice** exists only for the zstd backend (see above) and is not validated on a real link. The numbers
-  show it matters: at 10 Gbit/s plain transfer is faster than every codec tested on every file.
+* **Link-adaptive level choice** exists only for the zstd backend (see above). It was validated on throttled loopback links up to 400
+  Mbit/s, not on a real WAN with loss and latency, and not above ~400 Mbit/s (the Python throttle cannot go faster). At 10 Gbit/s
+  plain transfer is faster than every codec tested on every file in the model.
 * **Resume across process restarts** is supported by the library (`Decoder::resume`, `start_seq`) but `amdct` does not
   persist state; it is exercised only in the unit tests.
 * **Platforms.** Built and tested on Linux x86-64 only in this work. The TCP part of `amdct` is POSIX-only. CMake and CI

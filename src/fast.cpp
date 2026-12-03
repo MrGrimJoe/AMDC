@@ -23,10 +23,50 @@ namespace amdc1 {
 namespace fast {
 namespace {
 
-inline uint32_t rd32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
-inline uint64_t rd64(const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; }
-inline unsigned rd16(const uint8_t* p) { uint16_t v; std::memcpy(&v, p, 2); return v; }
-inline void wr16(uint8_t* p, unsigned v) { uint16_t x = uint16_t(v); std::memcpy(p, &x, 2); }
+// All multi-byte values in the format, the match finder and the checksum are little-endian by definition. On little-endian
+// hosts (every mainstream target) these compile to plain loads/stores exactly as before; on big-endian hosts they byte-swap,
+// so streams, checksums and even encoder output are identical on every platform. (Before this, native-endian loads made
+// AMDC-F streams unreadable across endianness.)
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define AMDC_FAST_BIG_ENDIAN 1
+#endif
+inline uint16_t bswap16(uint16_t v) { return uint16_t((v >> 8) | (v << 8)); }
+inline uint32_t bswap32(uint32_t v) { return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24); }
+inline uint64_t bswap64(uint64_t v) { return (uint64_t(bswap32(uint32_t(v))) << 32) | bswap32(uint32_t(v >> 32)); }
+inline uint32_t rd32(const uint8_t* p) {
+    uint32_t v; std::memcpy(&v, p, 4);
+#ifdef AMDC_FAST_BIG_ENDIAN
+    v = bswap32(v);
+#endif
+    return v;
+}
+inline uint64_t rd64(const uint8_t* p) {
+    uint64_t v; std::memcpy(&v, p, 8);
+#ifdef AMDC_FAST_BIG_ENDIAN
+    v = bswap64(v);
+#endif
+    return v;
+}
+inline unsigned rd16(const uint8_t* p) {
+    uint16_t v; std::memcpy(&v, p, 2);
+#ifdef AMDC_FAST_BIG_ENDIAN
+    v = bswap16(v);
+#endif
+    return v;
+}
+inline void wr16(uint8_t* p, unsigned v) {
+    uint16_t x = uint16_t(v);
+#ifdef AMDC_FAST_BIG_ENDIAN
+    x = bswap16(x);
+#endif
+    std::memcpy(p, &x, 2);
+}
+inline void wr32(uint8_t* p, uint32_t v) {
+#ifdef AMDC_FAST_BIG_ENDIAN
+    v = bswap32(v);
+#endif
+    std::memcpy(p, &v, 4);
+}
 inline void copy16(uint8_t* d, const uint8_t* s) { std::memcpy(d, s, 16); }
 inline void copy8(uint8_t* d, const uint8_t* s) { std::memcpy(d, s, 8); }
 
@@ -546,7 +586,7 @@ int huff_table(const uint8_t* len, uint16_t* tab) {
 struct BitR {
     const uint8_t* p; const uint8_t* end; uint64_t acc = 0; int nb = 0; const uint8_t* start;
     inline void refill() {
-        if (end - p >= 8) { uint64_t v; std::memcpy(&v, p, 8); acc |= v << nb; p += (63 - nb) >> 3; nb |= 56; }
+        if (end - p >= 8) { const uint64_t v = rd64(p); acc |= v << nb; p += (63 - nb) >> 3; nb |= 56; }
         else { while (nb <= 56 && p < end) { acc |= uint64_t(*p++) << nb; nb += 8; } }
     }
     // bits consumed so far must not exceed what the stream holds
@@ -983,9 +1023,9 @@ static void xf_forward(int id, const uint8_t* src, uint8_t* dst, uint8_t* scratc
         const size_t nw = n / 4;
         uint32_t prev = 0;
         for (size_t i = 0; i < nw; ++i) {
-            uint32_t v; std::memcpy(&v, src + i * 4, 4);
+            const uint32_t v = rd32(src + i * 4);
             const uint32_t x = v - prev; prev = v;
-            std::memcpy(scratch + i * 4, &x, 4);
+            wr32(scratch + i * 4, x);
         }
         std::memcpy(scratch + nw * 4, src + nw * 4, n - nw * 4);
         xf_shuffle(scratch, dst, n, 4);
@@ -999,9 +1039,8 @@ static void xf_inverse(int id, const uint8_t* src, uint8_t* dst, uint8_t* scratc
         const size_t nw = n / 4;
         uint32_t prev = 0;
         for (size_t i = 0; i < nw; ++i) {
-            uint32_t x; std::memcpy(&x, scratch + i * 4, 4);
-            prev += x;
-            std::memcpy(dst + i * 4, &prev, 4);
+            prev += rd32(scratch + i * 4);
+            wr32(dst + i * 4, prev);
         }
         std::memcpy(dst + nw * 4, scratch + nw * 4, n - nw * 4);
     }

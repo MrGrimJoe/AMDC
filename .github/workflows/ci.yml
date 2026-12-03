@@ -23,6 +23,13 @@ jobs:
         run: |
           make sanitize-stream
           make tsan-stream
+      - name: AMDT JNI layer on a desktop JVM (the same JNI an Android app uses)
+        run: |
+          cmake -S android -B build/jni -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/jni -j
+          mkdir -p build/jcls
+          javac -Xlint:all -d build/jcls android/java/com/amdt/*.java android/test/AmdtJniTest.java
+          java -Djava.library.path=build/jni -cp build/jcls AmdtJniTest
       - name: AMDT zstd backend (unit + end-to-end + ASan/UBSan + ThreadSanitizer)
         run: |
           make test-zstd
@@ -66,3 +73,19 @@ jobs:
           & "$b/amdcread.exe" info plain.txt
           if ($LASTEXITCODE -eq 0) { throw "plain text must not be accepted" }
           $global:LASTEXITCODE = 0
+
+  android-ndk:
+    # Cross-builds libamdt.so (AMDT + zstd backend + JNI) for every Android ABI with the NDK preinstalled on GitHub runners.
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64, x86]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build libamdt.so for ${{ matrix.abi }}
+        run: |
+          cmake -S android -B build/ndk-${{ matrix.abi }} -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-21
+          cmake --build build/ndk-${{ matrix.abi }} -j
+          ls -la build/ndk-${{ matrix.abi }}/libamdt.so

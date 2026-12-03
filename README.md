@@ -71,9 +71,14 @@ backend matches plain zstd; on random data it costs framing overhead only. On fa
 is slower than plain zstd-1 or no compression, which is why the link-adaptive mode exists. Results:
 `bench/results_transfer/end_to_end_zstd.txt`.
 
+Integration: a pure-C API (`src/amdt_c.h`), a Java/Android package with JNI (`android/`, NDK builds for four ABIs in CI, JNI tested
+on a desktop JVM), and HTTP `Accept-Encoding: amdt-z` negotiation (`docs/AMDT-over-HTTP.md`, `tools/amdt_http.py`). Real
+rate-limited TCP transfers (`bench/link_test.py`, results in `bench/results_transfer/real_link_throttled.txt`): e.g. a 4.8 MB records
+file takes 3.9 s plain at 10 Mbit/s and 0.30 s with `--link`; random data costs nothing extra.
+
 Honest status: AMDC-F's LZ4-class codec is still not competitive on ratio; with the zstd backend AMDT is. Tested natively on
-Linux x86-64; the same sources build and pass on ARM64 (emulated) and compile for Windows x64 (MinGW, not run). AMDC-F itself
-(and therefore the AMDT frame check) is little-endian-host only.
+Linux x86-64; the same sources build and pass their full suites on ARM64 and big-endian s390x (both emulated) with byte-identical
+encoder output, and compile for Windows x64 (MinGW, not run).
 
 ## Results (complete Silesia corpus, 211.9 MB, one core, every round trip verified)
 

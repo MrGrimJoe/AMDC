@@ -78,7 +78,7 @@ build/zstd/%.o: $(ZSTD_LIB)/%.c | build
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -DZSTD_DISABLE_ASM -DZSTD_LEGACY_SUPPORT=0 -I$(ZSTD_LIB) -c $< -o $@
 
-STREAM_SRC := src/fast.cpp src/stream.cpp src/zbackend.cpp $(STREAM_EXTRA)
+STREAM_SRC := src/fast.cpp src/stream.cpp src/zbackend.cpp src/amdt_c.cpp $(STREAM_EXTRA)
 build/amdct: $(STREAM_SRC) src/amdct_main.cpp src/stream.hpp src/fast.hpp src/zbackend.hpp | build
 	$(CXX) $(CXXFLAGS) $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) src/amdct_main.cpp -o $@
 
@@ -88,9 +88,16 @@ build/test_stream: $(STREAM_SRC) tests/test_stream.cpp src/stream.hpp src/fast.h
 build/test_zstd: $(STREAM_SRC) tests/test_zstd.cpp src/stream.hpp src/zbackend.hpp | build
 	$(CXX) $(CXXFLAGS) $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) tests/test_zstd.cpp -o $@
 
-test-zstd: build/test_zstd build/amdct
+# AMDT C API (pure C11 test; also what the Android/JNI layer wraps)
+build/test_amdt_capi: tests/test_amdt_capi.c $(STREAM_SRC) src/amdt_c.h | build
+	$(CC) -std=c11 -Wall -Wextra -c tests/test_amdt_capi.c -o build/test_amdt_capi.o
+	$(CXX) $(CXXFLAGS) $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) build/test_amdt_capi.o -o $@
+
+test-zstd: build/test_zstd build/amdct build/test_amdt_capi
 	./build/test_zstd
+	./build/test_amdt_capi
 	sh tests/test_amdct_zstd.sh build
+	python3 tests/test_http.py build
 
 tsan-zstd: | build
 	$(CXX) -std=c++17 -O1 -g -fsanitize=thread -pthread $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) tests/test_zstd.cpp -o build/test_zstd_tsan

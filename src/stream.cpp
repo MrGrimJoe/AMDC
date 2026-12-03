@@ -53,16 +53,21 @@ bool all_same(const uint8_t* p, size_t n) {
 
 using Bytes = std::vector<uint8_t>;
 
-// Link-adaptive level control. Rung 0 sends blocks uncompressed (the link is faster than any codec could help), higher
-// rungs are zstd levels. After every block the measured encode speed (x threads) is compared with the link speed: if
-// encoding is comfortably faster than the link we can afford a stronger level, if it is slower we step down (to RAW at
-// the bottom). While at rung 0 no encoding happens, so a small sample is timed instead to decide when to step up.
+// Link-adaptive level control. A sender is a two-stage pipeline (encode, then drain onto the link), so the transfer takes
+// max(encode time, wire time) and is best when the two are balanced. Rungs, cheapest first: RAW; fast zstd levels without the
+// transform search; zstd 1 with the search; stronger levels with the search. After each block the measured encoder speed (x threads)
+// is looked at in two ways:
+//   * raw rate  < link        : encoding cannot even keep pace with the link in uncompressed terms, so compressing cannot help:
+//                               step down (at the bottom of the ladder: send RAW);
+//   * output rate > 1.25 link : the encoder produces compressed bytes faster than the link drains them (wire-bound), so spend
+//                               more effort for a smaller stream: step up;
+//   * output rate < 0.9 link  : encoder-bound, the link sits idle: step down.
+// Rates are averaged over a few blocks and re-measured from scratch after every change (each rung has a different speed). While at
+// RAW no encoding happens, so a 64 KiB sample is timed at the fastest level to decide when stepping up is worthwhile again.
 class LinkPolicy {
 public:
     struct Rung { int level; bool xf; };   // level INT32_MIN = send RAW
     LinkPolicy(double link_mbps, unsigned threads, int start_level, int max_level, bool allow_xf) : link_(link_mbps * 1e6), threads_(std::max(1u, threads)) {
-        // Cheapest first: RAW, then fast levels without the transform search, then the search (a big ratio win on structured
-        // data but several times slower than plain zstd on such blocks), then stronger levels.
         static const int ladder[] = {-5, -3, -1, 1, 3, 5, 7, 9, 12, 15, 19};
         lad_.push_back({INT32_MIN, false});
         for (int l : ladder) {
@@ -76,28 +81,34 @@ public:
             if (lad_[i].level <= start_level && (lad_[i].xf || !allow_xf || start_level < 1)) idx_ = int(i);
     }
     Rung pick() { std::lock_guard<std::mutex> lk(m_); return lad_[size_t(idx_)]; }
-    void observe(size_t n, double secs) {
+    // raw_len bytes were turned into out_len bytes on the wire in `secs` seconds of encoder time.
+    void observe(size_t raw_len, size_t out_len, double secs) {
         if (secs <= 0) return;
-        const double sp = double(n) / secs * threads_;
+        const double raw_rate = double(raw_len) / secs * threads_, out_rate = double(out_len) / secs * threads_;
         std::lock_guard<std::mutex> lk(m_);
-        ema_ = ema_ == 0 ? sp : 0.8 * ema_ + 0.2 * sp;
-        if (ema_ > 1.6 * link_ && idx_ + 1 < int(lad_.size())) ++idx_;
-        else if (ema_ < 1.1 * link_ && idx_ > 0) --idx_;
+        raw_ema_ = n_ == 0 ? raw_rate : 0.7 * raw_ema_ + 0.3 * raw_rate;
+        out_ema_ = n_ == 0 ? out_rate : 0.7 * out_ema_ + 0.3 * out_rate;
+        if (++n_ < 3) return;   // need a few blocks at this rung before acting
+        if (raw_ema_ < link_) {
+            // Even the fastest rung is at most ~6x quicker than any other, so if we are further off than that, go straight to RAW.
+            if (raw_ema_ * 6 < link_) { if (idx_ > 0) move(-idx_); }
+            else if (idx_ > 0) move(-1);
+        }
+        else if (out_ema_ > 1.25 * link_ && idx_ + 1 < int(lad_.size())) move(+1);
+        else if (out_ema_ < 0.9 * link_ && idx_ > 1) move(-1);
     }
-    // At rung 0, time the fastest level on a sample; this is the only evidence that encoding could pay off again.
     void probe(const uint8_t* raw, size_t len) {
-        const size_t n = std::min<size_t>(len, 65536);
-        const double sp = zb::probe_speed(raw, n, -5);
+        const double sp = zb::probe_speed(raw, std::min<size_t>(len, 65536), -5) * threads_;
         if (sp <= 0) return;
         std::lock_guard<std::mutex> lk(m_);
-        ema_ = ema_ == 0 ? sp * threads_ : 0.8 * ema_ + 0.2 * sp * threads_;
-        if (ema_ > 1.6 * link_ && idx_ == 0 && lad_.size() > 1) idx_ = 1;
+        if (idx_ == 0 && sp > 1.25 * link_ && lad_.size() > 1) move(+1);
     }
 private:
+    void move(int d) { idx_ += d; n_ = 0; raw_ema_ = out_ema_ = 0; }
     std::mutex m_;
     std::vector<Rung> lad_;
-    int idx_ = 1;
-    double ema_ = 0, link_;
+    int idx_ = 1, n_ = 0;
+    double raw_ema_ = 0, out_ema_ = 0, link_;
     unsigned threads_;
 };
 
@@ -131,8 +142,9 @@ Bytes make_data_frame(const uint8_t* raw, size_t len, uint32_t seq, const Encode
             Bytes payload;
             const auto t0 = std::chrono::steady_clock::now();
             const bool ok = zb::encode_block(raw, len, level, xf, payload);
-            if (link) link->observe(len, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-            if (ok && payload.size() * 100 < len * 97) {   // same 3% rule as the LZ path
+            const bool smaller = ok && payload.size() * 100 < len * 97;   // same 3% rule as the LZ path
+            if (link) link->observe(len, smaller ? payload.size() : len, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            if (smaller) {
                 write_frame(f, kFrameData, CODEC_ZSTD, seq, uint32_t(len), payload.data(), uint32_t(payload.size()), raw, len);
                 return f;
             }

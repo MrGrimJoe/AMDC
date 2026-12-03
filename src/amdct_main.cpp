@@ -225,6 +225,11 @@ static int cmd_send(const Opts& o) {
         for (size_t n; (n = std::fread(buf.data(), 1, buf.size(), in)) > 0;) { write_all(s, buf.data(), n); raw += n; }
         std::fprintf(stderr, "mode=plain (%s) %llu bytes, %.3f s\n", o.plain ? "forced" : "peer offers no compatible AMDT", (unsigned long long)raw, since(t0));
     }
+    // Graceful close. A forced-plain sender never reads the receiver's Hello; closing a socket that still has unread data makes
+    // Linux send an RST, which can discard bytes still in flight (a silently truncated transfer on a slow link). So: stop sending,
+    // drain whatever the peer says until it closes, then close.
+    shutdown(s, SHUT_WR);
+    { uint8_t tmp[256]; pollfd pf{s, POLLIN, 0}; while (poll(&pf, 1, 15000) > 0 && ::read(s, tmp, sizeof tmp) > 0) {} }
     close(s);
     return 0;
 }

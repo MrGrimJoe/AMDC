@@ -1,0 +1,25 @@
+# REAL wall-clock transfers over a rate-limited TCP link (bench/link_test.py): amdct send -> throttling proxy -> amdct serve, loopback.
+# Sender, proxy and receiver share one 1-vCPU VM, so CPU-bound cells understate separate hosts. Seconds / MB on the wire. The 10 Mbit/s plain row matches the link
+# exactly (4.8 MB -> 3.90 s), i.e. the throttle is accurate. 'adaptive' = amdct send --link RATE (controller picks RAW or a zstd level per block).
+file                link |              plain                lz4               zstd           adaptive   (seconds / wire MB; * = output mismatch)
+records.bin        10 Mb/s |     3.90s   4.80MB     2.19s   2.67MB     0.31s   0.33MB     0.30s   0.31MB
+records.bin       100 Mb/s |     0.44s   4.80MB     0.27s   2.67MB     0.09s   0.33MB     0.11s   0.75MB
+records.bin       400 Mb/s |     0.15s   4.80MB     0.11s   2.67MB     0.12s   0.33MB     0.09s   0.77MB
+sensor_i16.bin     10 Mb/s |     3.25s   4.00MB     2.83s   3.47MB     0.91s   1.06MB     0.89s   1.04MB
+sensor_i16.bin    100 Mb/s |     0.38s   4.00MB     0.33s   3.47MB     0.14s   1.06MB     0.14s   1.04MB
+sensor_i16.bin    400 Mb/s |     0.13s   4.00MB     0.12s   3.47MB     0.10s   1.06MB     0.09s   1.80MB
+source_py.txt      10 Mb/s |     4.86s   6.00MB     1.74s   2.10MB     1.13s   1.33MB     1.02s   1.20MB
+source_py.txt     100 Mb/s |     0.54s   6.00MB     0.22s   2.10MB     0.16s   1.33MB     0.15s   1.25MB
+source_py.txt     400 Mb/s |     0.18s   6.00MB     0.10s   2.10MB     0.10s   1.33MB     0.09s   1.37MB
+libs_so            10 Mb/s |     6.46s   8.00MB     3.24s   3.99MB     2.10s   2.56MB     1.92s   2.34MB
+libs_so           100 Mb/s |     0.69s   8.00MB     0.37s   3.99MB     0.26s   2.56MB     0.25s   2.43MB
+libs_so           400 Mb/s |     0.21s   8.00MB     0.13s   3.99MB     0.15s   2.56MB     0.14s   2.85MB
+ exe_bin            10 Mb/s |     6.46s   8.00MB     2.75s   3.37MB     2.55s   3.11MB
+ exe_bin           100 Mb/s |     0.69s   8.00MB     0.32s   3.37MB     0.32s   3.29MB
+ exe_bin           400 Mb/s |     0.21s   8.00MB     0.18s   3.37MB     0.16s   3.60MB
+ random.bin         10 Mb/s |     3.25s   4.00MB     3.27s   4.00MB     3.26s   4.00MB
+ random.bin        100 Mb/s |     0.37s   4.00MB     0.38s   4.00MB     0.37s   4.00MB
+ random.bin        400 Mb/s |     0.13s   4.00MB     0.14s   4.00MB     0.13s   4.00MB
+ data.json          10 Mb/s |     2.02s   2.46MB     0.30s   0.31MB     0.29s   0.29MB
+ data.json         100 Mb/s |     0.25s   2.46MB     0.08s   0.31MB     0.09s   0.29MB
+ data.json         400 Mb/s |     0.11s   2.46MB     0.07s   0.31MB     0.07s   0.31MB
