@@ -13,7 +13,7 @@ target_link_libraries(amdcf PUBLIC Threads::Threads)
 
 # Optional zstd backend for AMDT (codec 16, per-block transforms). OFF removes all third-party code from the build.
 option(AMDT_ZSTD "Build the optional zstd backend (vendored third_party/zstd, BSD)" ON)
-add_library(amdcstream STATIC src/stream.cpp src/zbackend.cpp)  # AMDT streaming transfer format on top of amdcf
+add_library(amdcstream STATIC src/stream.cpp src/zbackend.cpp src/amdt_c.cpp)  # AMDT streaming transfer format on top of amdcf
 target_include_directories(amdcstream PUBLIC src)
 target_link_libraries(amdcstream PUBLIC amdcf)
 if(AMDT_ZSTD)
@@ -75,3 +75,12 @@ add_test(NAME stream COMMAND test_stream)
 add_executable(test_zstd tests/test_zstd.cpp)
 target_link_libraries(test_zstd amdcstream)
 add_test(NAME zstd_backend COMMAND test_zstd)
+add_executable(test_hostile tests/test_hostile.cpp)
+target_link_libraries(test_hostile amdcstream)
+add_test(NAME hostile COMMAND test_hostile)
+add_executable(test_resume tests/test_resume.cpp)
+target_link_libraries(test_resume amdcstream)
+add_test(NAME resume COMMAND test_resume --quick)    # the full every-byte-offset run is `make test-resume`
+add_executable(test_amdt_capi tests/test_amdt_capi.c)
+target_link_libraries(test_amdt_capi amdcstream)
+add_test(NAME amdt_capi COMMAND test_amdt_capi)

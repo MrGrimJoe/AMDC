@@ -88,6 +88,31 @@ build/test_stream: $(STREAM_SRC) tests/test_stream.cpp src/stream.hpp src/fast.h
 build/test_zstd: $(STREAM_SRC) tests/test_zstd.cpp src/stream.hpp src/zbackend.hpp | build
 	$(CXX) $(CXXFLAGS) $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) tests/test_zstd.cpp -o $@
 
+# Integration examples (compiled and run in CI so the documentation cannot rot)
+build/amdt_cpp_example: examples/amdt_cpp_example.cpp $(STREAM_SRC) src/stream.hpp | build
+	$(CXX) $(CXXFLAGS) -Isrc $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) examples/amdt_cpp_example.cpp -o $@
+build/amdt_c_example: examples/amdt_c_example.c $(STREAM_SRC) src/amdt_c.h | build
+	$(CC) -std=c11 -Wall -Wextra -Isrc -c examples/amdt_c_example.c -o build/amdt_c_example.o
+	$(CXX) $(CXXFLAGS) $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) build/amdt_c_example.o -o $@
+
+examples: build/amdt_cpp_example build/amdt_c_example
+	./build/amdt_cpp_example
+	./build/amdt_c_example examples/amdt_c_example.c
+
+# Interrupted transfers: cut at every byte offset, resume, reassemble
+build/test_resume: tests/test_resume.cpp $(STREAM_SRC) src/stream.hpp | build
+	$(CXX) $(CXXFLAGS) $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) tests/test_resume.cpp -o $@
+
+test-resume: build/test_resume
+	./build/test_resume
+
+# Hostile-input tests: frames with valid checksums, valid zstd decompression bomb, memory bounds, structured fuzzer
+build/test_hostile: tests/test_hostile.cpp $(STREAM_SRC) src/stream.hpp | build
+	$(CXX) $(CXXFLAGS) $(STREAM_DEFS) $(filter %.cpp,$(STREAM_SRC)) $(ZSTD_OBJ) tests/test_hostile.cpp -o $@
+
+test-hostile: build/test_hostile
+	./build/test_hostile
+
 # AMDT C API (pure C11 test; also what the Android/JNI layer wraps)
 build/test_amdt_capi: tests/test_amdt_capi.c $(STREAM_SRC) src/amdt_c.h | build
 	$(CC) -std=c11 -Wall -Wextra -c tests/test_amdt_capi.c -o build/test_amdt_capi.o
@@ -177,4 +202,4 @@ windows: | build
 clean:
 	rm -rf build
 
-.PHONY: all test test-zstd sanitize-zstd tsan-zstd test-stream sanitize-stream tsan-stream crosscheck-fast sanitize tsan bench-fast windows clean
+.PHONY: all test examples test-resume test-hostile test-zstd sanitize-zstd tsan-zstd test-stream sanitize-stream tsan-stream crosscheck-fast sanitize tsan bench-fast windows clean
